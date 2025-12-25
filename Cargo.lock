@@ -835,7 +835,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "o2-term"
+name = "o2term"
 version = "0.1.0"
 dependencies = [
  "anyhow",
