@@ -1,4 +1,9 @@
-use std::{collections::VecDeque, sync::mpsc, thread, time::Instant};
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::mpsc,
+    thread,
+    time::Instant,
+};
 
 use color_eyre::eyre::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
@@ -20,13 +25,15 @@ pub struct AppState {
     selected_market_id: Option<String>,
     pub bids: Vec<BookLevel>,
     pub asks: Vec<BookLevel>,
-    pub trades: VecDeque<Trade>, // oldest -> newest
+    pub trades: VecDeque<Trade>,              // oldest -> newest
+    pub trade_received_at: VecDeque<Instant>, // matches `trades` indices
     pub last_depth_bid: Option<f64>,
     pub last_depth_ask: Option<f64>,
     pub status: String,
     pub last_update: Option<Instant>,
     pub last_trade_flash: Option<Instant>,
     pub last_book_flash: Option<Instant>,
+    pub intro_at: Option<Instant>,
 }
 
 #[derive(Debug, Default)]
@@ -161,7 +168,13 @@ impl App {
 
     fn update_selected_market_id(&mut self) {
         let idx = self.ui.markets.selected().unwrap_or(0);
-        self.state.selected_market_id = self.state.markets.get(idx).map(|m| m.id.clone());
+        let next = self.state.markets.get(idx).map(|m| m.id.clone());
+        if next != self.state.selected_market_id {
+            self.state.selected_market_id = next;
+            self.state.trades.clear();
+            self.state.trade_received_at.clear();
+            self.state.intro_at = None;
+        }
     }
 
     fn request_selected_market_data(&mut self) {
@@ -198,18 +211,31 @@ impl App {
                 self.state.last_update = Some(Instant::now());
             }
             AppMsg::MarketDataLoaded { bids, asks, trades } => {
+                if self.state.intro_at.is_none() {
+                    self.state.intro_at = Some(Instant::now());
+                }
                 self.state.last_depth_bid = depth_sum(&self.state.bids, DEPTH_DELTA_LEVELS);
                 self.state.last_depth_ask = depth_sum(&self.state.asks, DEPTH_DELTA_LEVELS);
                 self.state.bids = bids;
                 self.state.asks = asks;
                 self.state.last_book_flash = Some(Instant::now());
 
-                // trades come as newest->oldest from API sometimes; we normalize to oldest->newest
-                self.state.trades.clear();
-                for t in trades.into_iter().rev() {
-                    self.push_trade(t);
+                let mut seen: HashSet<(String, u8, u64, u64)> =
+                    HashSet::with_capacity(self.state.trades.len().saturating_mul(2));
+                for t in self.state.trades.iter() {
+                    seen.insert(trade_sig(t));
                 }
-                if !self.state.trades.is_empty() {
+
+                // trades come as newest->oldest from API sometimes; we normalize to oldest->newest
+                let mut added = false;
+                for t in trades.into_iter().rev() {
+                    let sig = trade_sig(&t);
+                    if seen.insert(sig) {
+                        self.push_trade(t);
+                        added = true;
+                    }
+                }
+                if added {
                     self.state.last_trade_flash = Some(Instant::now());
                 }
                 self.state.status = "Live".to_string();
@@ -226,10 +252,20 @@ impl App {
 
     fn push_trade(&mut self, t: Trade) {
         self.state.trades.push_back(t);
+        self.state.trade_received_at.push_back(Instant::now());
         while self.state.trades.len() > MAX_TAPE {
             self.state.trades.pop_front();
+            self.state.trade_received_at.pop_front();
         }
     }
+}
+
+fn trade_sig(t: &Trade) -> (String, u8, u64, u64) {
+    let side = match t.side {
+        crate::models::Side::Buy => 1u8,
+        crate::models::Side::Sell => 2u8,
+    };
+    (t.ts.clone(), side, t.price.to_bits(), t.size.to_bits())
 }
 
 fn depth_sum(levels: &[BookLevel], n: usize) -> Option<f64> {

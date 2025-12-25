@@ -20,6 +20,17 @@ const ORDERBOOK_SIZE_W: usize = 16;
 const ORDERBOOK_PRICE_W: usize = 18;
 const ORDERBOOK_GAP_W: usize = 1;
 
+const TAPE_TIME_W: usize = 8;
+const TAPE_SIDE_W: usize = 4;
+const TAPE_PRICE_W: usize = 18;
+const TAPE_SIZE_W: usize = 16;
+const TAPE_GAP_W: usize = 1;
+const TAPE_TEXT_W: u16 =
+    (TAPE_TIME_W + TAPE_GAP_W + TAPE_SIDE_W + TAPE_GAP_W + TAPE_PRICE_W + TAPE_GAP_W + TAPE_SIZE_W)
+        as u16;
+
+const INTRO_REVEAL_MS: u64 = 650;
+
 pub fn draw(frame: &mut Frame, state: &mut AppState, ui: &mut UiState, theme: &Theme) {
     // background fill
     frame.render_widget(
@@ -863,6 +874,30 @@ fn centered_h(area: Rect, width: u16) -> Rect {
     }
 }
 
+fn smoothstep01(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+fn fade01(elapsed: Duration, duration: Duration) -> f32 {
+    let duration_s = duration.as_secs_f32().max(0.001);
+    smoothstep01((elapsed.as_secs_f32() / duration_s).clamp(0.0, 1.0))
+}
+
+fn row_fade(start: Option<Instant>, row: usize, total_rows: usize, duration: Duration) -> f32 {
+    let Some(t0) = start else {
+        return 1.0;
+    };
+    let total_rows = total_rows.max(1) as f32;
+    let duration_s = duration.as_secs_f32().max(0.001);
+    let step_s = duration_s / total_rows;
+    let fade_s = (step_s * 3.0).max(0.12);
+
+    let elapsed_s = t0.elapsed().as_secs_f32();
+    let row_start_s = row as f32 * step_s;
+    smoothstep01((elapsed_s - row_start_s) / fade_s)
+}
+
 fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     let block = panel("Order Book", theme);
     let inner = block.inner(area);
@@ -914,9 +949,9 @@ fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &The
         ])
         .split(inner);
 
-    render_book_side(frame, rows[1], &state.asks, theme, true);
+    render_book_side(frame, rows[1], &state.asks, theme, true, state.intro_at);
     render_spread_line(frame, rows[2], state, theme);
-    render_book_side(frame, rows[3], &state.bids, theme, false);
+    render_book_side(frame, rows[3], &state.bids, theme, false, state.intro_at);
 }
 
 fn render_book_side(
@@ -925,6 +960,7 @@ fn render_book_side(
     levels: &[crate::models::BookLevel],
     theme: &Theme,
     is_ask: bool,
+    intro_at: Option<Instant>,
 ) {
     let mut lines = Vec::new();
     let h = area.height as usize;
@@ -947,13 +983,15 @@ fn render_book_side(
             (0.0, 0.0)
         };
 
+        let fade = row_fade(intro_at, i, h, Duration::from_millis(INTRO_REVEAL_MS));
         let p = fmt_price(price);
         let s = fmt_size(size);
-        let zebra = if i % 2 == 0 {
+        let zebra_target = if i % 2 == 0 {
             Color::Rgb(14, 20, 32)
         } else {
             theme.bg
         };
+        let zebra = blend_color(theme.bg, zebra_target, fade);
 
         // Compose one line: [size][price] aligned; with a soft bar behind.
         // We draw the bar first as a full-width block segment, then overlay text as spans.
@@ -962,7 +1000,7 @@ fn render_book_side(
 
         spans.push(Span::styled(
             format!("{:^width$}", s, width = ORDERBOOK_SIZE_W),
-            Style::default().fg(theme.muted),
+            Style::default().fg(blend_color(zebra, theme.muted, fade)),
         ));
         spans.push(Span::raw(" "));
 
@@ -977,7 +1015,7 @@ fn render_book_side(
         spans.push(Span::styled(
             format!("{:^width$}", p, width = ORDERBOOK_PRICE_W),
             Style::default()
-                .fg(price_color)
+                .fg(blend_color(zebra, price_color, fade))
                 .add_modifier(Modifier::BOLD),
         ));
 
@@ -1054,13 +1092,25 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
 
     if inner.height >= 1 {
         let header = Line::from(vec![
-            Span::styled(format!("{:<8}", "TIME"), Style::default().fg(theme.muted)),
+            Span::styled(
+                format!("{:<width$}", "TIME", width = TAPE_TIME_W),
+                Style::default().fg(theme.muted),
+            ),
             Span::raw(" "),
-            Span::styled(format!("{:<4}", "SIDE"), Style::default().fg(theme.muted)),
+            Span::styled(
+                format!("{:<width$}", "SIDE", width = TAPE_SIDE_W),
+                Style::default().fg(theme.muted),
+            ),
             Span::raw(" "),
-            Span::styled(format!("{:>18}", "PRICE"), Style::default().fg(theme.muted)),
+            Span::styled(
+                format!("{:>width$}", "PRICE", width = TAPE_PRICE_W),
+                Style::default().fg(theme.muted),
+            ),
             Span::raw(" "),
-            Span::styled(format!("{:>16}", "SIZE"), Style::default().fg(theme.muted)),
+            Span::styled(
+                format!("{:>width$}", "SIZE", width = TAPE_SIZE_W),
+                Style::default().fg(theme.muted),
+            ),
         ]);
         let header_area = Rect {
             x: inner.x,
@@ -1068,9 +1118,14 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
             width: inner.width,
             height: 1,
         };
+        let header_text_area = centered_h(header_area, TAPE_TEXT_W);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(Color::Rgb(18, 24, 36))),
+            header_area,
+        );
         frame.render_widget(
             Paragraph::new(header).style(Style::default().bg(Color::Rgb(18, 24, 36))),
-            header_area,
+            header_text_area,
         );
     }
 
@@ -1079,7 +1134,14 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
 
     let blink_on = flash_once(state.last_trade_flash, Duration::from_millis(320));
 
-    for (idx, t) in state.trades.iter().rev().take(max).enumerate() {
+    for (idx, (t, received_at)) in state
+        .trades
+        .iter()
+        .rev()
+        .zip(state.trade_received_at.iter().rev())
+        .take(max)
+        .enumerate()
+    {
         let side = match t.side {
             Side::Buy => ("BUY", theme.buy),
             Side::Sell => ("SELL", theme.sell),
@@ -1087,32 +1149,41 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
 
         let highlight = blink_on && idx == 0;
         let highlight_bg = blend_color(theme.bg, side.1, 0.22);
+        let row_bg = if highlight { highlight_bg } else { theme.bg };
         let line_style = if highlight {
             Style::default().bg(highlight_bg)
         } else {
             Style::default()
         };
+        let delay = Duration::from_millis((idx as u64).saturating_mul(20));
+        let age = received_at.elapsed().saturating_sub(delay);
+        let fade = fade01(age, Duration::from_millis(260));
 
         let line = Line::from(vec![
             Span::styled(
-                format!("{:<8}", fmt_trade_time(&t.ts)),
-                Style::default().fg(theme.muted),
-            ),
-            Span::raw(" "),
-            Span::styled(format!("{:<4}", side.0), Style::default().fg(side.1)),
-            Span::raw(" "),
-            Span::styled(
-                format!("{:>18}", fmt_price(t.price)),
-                Style::default().fg(theme.fg).add_modifier(if highlight {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                }),
+                format!("{:<width$}", fmt_trade_time(&t.ts), width = TAPE_TIME_W),
+                Style::default().fg(blend_color(row_bg, theme.muted, fade)),
             ),
             Span::raw(" "),
             Span::styled(
-                format!("{:>16}", fmt_size(t.size)),
-                Style::default().fg(theme.muted),
+                format!("{:<width$}", side.0, width = TAPE_SIDE_W),
+                Style::default().fg(blend_color(row_bg, side.1, fade)),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("{:>width$}", fmt_price(t.price), width = TAPE_PRICE_W),
+                Style::default()
+                    .fg(blend_color(row_bg, theme.fg, fade))
+                    .add_modifier(if highlight {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::raw(" "),
+            Span::styled(
+                format!("{:>width$}", fmt_size(t.size), width = TAPE_SIZE_W),
+                Style::default().fg(blend_color(row_bg, theme.muted, fade)),
             ),
         ])
         .style(line_style);
@@ -1125,8 +1196,9 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
         width: inner.width,
         height: inner.height.saturating_sub(1),
     };
+    let list_text_area = centered_h(list_area, TAPE_TEXT_W);
     let para = Paragraph::new(lines).style(Style::default().bg(theme.bg));
-    frame.render_widget(para, list_area);
+    frame.render_widget(para, list_text_area);
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
