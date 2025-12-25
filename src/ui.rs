@@ -10,7 +10,11 @@ use crate::{
     theme::Theme,
 };
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone};
-use ratatui::{Frame, layout::Layout, text::Span};
+use ratatui::{
+    Frame,
+    layout::Layout,
+    text::{Span, Text},
+};
 use ratatui::{prelude::*, widgets::*};
 
 const FLOW_TABLE_ROWS: u16 = 9;
@@ -146,7 +150,7 @@ fn render_markets(
     theme: &Theme,
 ) {
     let block = panel("Markets", theme);
-    let inner = block.inner(area);
+    let inner = inset(block.inner(area), 1, 0);
     frame.render_widget(block, area);
 
     if inner.height >= 1 {
@@ -205,6 +209,7 @@ fn render_markets(
         width: inner.width,
         height: inner.height.saturating_sub(2),
     };
+
     let list = List::new(items)
         .highlight_symbol("▌ ")
         .highlight_style(Style::default().fg(theme.accent).bg(Color::Rgb(24, 34, 50)));
@@ -234,10 +239,10 @@ fn render_markets(
 
 fn render_stats(frame: &mut Frame, area: Rect, state: &AppState, ui: &UiState, theme: &Theme) {
     let block = panel("Market Stats", theme);
-    let inner = block.inner(area);
+    let inner = inset(block.inner(area), 1, 0);
     frame.render_widget(block, area);
 
-    if inner.height < 3 {
+    if inner.height < 5 {
         return;
     }
 
@@ -274,86 +279,83 @@ fn render_stats(frame: &mut Frame, area: Rect, state: &AppState, ui: &UiState, t
     let ask_depth = depth_sum(&state.asks, 5);
     let last_trade = state.trades.back();
     let label_style = Style::default().fg(theme.muted);
-    let value_style = Style::default().fg(theme.fg);
-    let buy_style = Style::default().fg(theme.buy);
-    let sell_style = Style::default().fg(theme.sell);
-    let accent_style = Style::default().fg(theme.accent);
 
-    let header = Row::new(vec![
-        Cell::from("Metric").style(label_style),
-        Cell::from("Value").style(label_style),
+    let cell = |label: &'static str, value: String, value_style: Style| -> Cell<'static> {
+        Cell::from(Text::from(vec![
+            Line::from(Span::styled(label, label_style)),
+            Line::from(Span::styled(
+                value,
+                value_style.add_modifier(Modifier::BOLD),
+            )),
+        ]))
+    };
+
+    let last_trade_price = last_trade
+        .map(|t| fmt_price(t.price))
+        .unwrap_or_else(|| "-".to_string());
+    let last_trade_time = last_trade
+        .map(|t| fmt_trade_time(&t.ts))
+        .unwrap_or_else(|| "-".to_string());
+
+    let row_margin = if inner.height >= 8 { 1 } else { 0 };
+
+    let row1 = Row::new(vec![
+        cell("Symbol", sym, Style::default().fg(theme.fg)),
+        cell("Last", last, Style::default().fg(theme.fg)),
+        cell(
+            "Change",
+            format!("{:+.2}%", change),
+            Style::default().fg(change_style),
+        ),
+        cell("Mid", mid_s, Style::default().fg(theme.fg)),
     ])
-    .style(Style::default().bg(Color::Rgb(18, 24, 36)));
-
-    let mut rows = Vec::new();
-    rows.push(Row::new(vec![
-        Cell::from("Symbol").style(label_style),
-        Cell::from(sym).style(value_style.add_modifier(Modifier::BOLD)),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Last").style(label_style),
-        Cell::from(last).style(value_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Change").style(label_style),
-        Cell::from(format!("{:+.2}%", change)).style(Style::default().fg(change_style)),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Bid").style(label_style),
-        Cell::from(bid_s).style(buy_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Ask").style(label_style),
-        Cell::from(ask_s).style(sell_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Mid").style(label_style),
-        Cell::from(mid_s).style(value_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Spread").style(label_style),
-        Cell::from(spr_s).style(accent_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Spread bps").style(label_style),
-        Cell::from(
+    .height(2)
+    .bottom_margin(row_margin);
+    let row2 = Row::new(vec![
+        cell("Bid", bid_s, Style::default().fg(theme.buy)),
+        cell("Ask", ask_s, Style::default().fg(theme.sell)),
+        cell("Spread", spr_s, Style::default().fg(theme.accent)),
+        cell(
+            "Spr bps",
             spr_bps
                 .map(|v| format!("{:.1}", v))
                 .unwrap_or_else(|| "-".to_string()),
-        )
-        .style(label_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("D5 bid").style(label_style),
-        Cell::from(fmt_size(bid_depth)).style(buy_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("D5 ask").style(label_style),
-        Cell::from(fmt_size(ask_depth)).style(sell_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Last trade").style(label_style),
-        Cell::from(
-            last_trade
-                .map(|t| fmt_price(t.price))
-                .unwrap_or_else(|| "-".to_string()),
-        )
-        .style(value_style),
-    ]));
-    rows.push(Row::new(vec![
-        Cell::from("Last time").style(label_style),
-        Cell::from(
-            last_trade
-                .map(|t| fmt_trade_time(&t.ts))
-                .unwrap_or_else(|| "-".to_string()),
-        )
-        .style(label_style),
-    ]));
+            Style::default().fg(theme.muted),
+        ),
+    ])
+    .height(2)
+    .bottom_margin(row_margin);
+    let row3 = Row::new(vec![
+        cell(
+            "D5 Bid",
+            fmt_size(bid_depth),
+            Style::default().fg(theme.buy),
+        ),
+        cell(
+            "D5 Ask",
+            fmt_size(ask_depth),
+            Style::default().fg(theme.sell),
+        ),
+        cell("Last Trd", last_trade_price, Style::default().fg(theme.fg)),
+        cell(
+            "Last Time",
+            last_trade_time,
+            Style::default().fg(theme.muted),
+        ),
+    ])
+    .height(2);
 
-    let table = Table::new(rows, [Constraint::Length(12), Constraint::Min(8)])
-        .header(header)
-        .column_spacing(1)
-        .style(Style::default().bg(theme.bg));
+    let table = Table::new(
+        vec![row1, row2, row3],
+        [
+            Constraint::Percentage(25),
+            Constraint::Percentage(25),
+            Constraint::Percentage(25),
+            Constraint::Percentage(25),
+        ],
+    )
+    .column_spacing(2)
+    .style(Style::default().bg(theme.bg));
 
     frame.render_widget(table, inner);
 }
@@ -874,6 +876,17 @@ fn centered_h(area: Rect, width: u16) -> Rect {
     }
 }
 
+fn inset(area: Rect, pad_x: u16, pad_y: u16) -> Rect {
+    let pad_x = pad_x.min(area.width / 2);
+    let pad_y = pad_y.min(area.height / 2);
+    Rect {
+        x: area.x + pad_x,
+        y: area.y + pad_y,
+        width: area.width.saturating_sub(pad_x * 2),
+        height: area.height.saturating_sub(pad_y * 2),
+    }
+}
+
 fn smoothstep01(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
@@ -977,15 +990,24 @@ fn render_book_side(
 
     for i in 0..h {
         let lvl = levels.get(i);
-        let (price, size) = if let Some(l) = lvl {
-            (l.price, l.size)
+        let (price, size, has_data) = if let Some(l) = lvl {
+            let has = l.price > 0.0 && l.size > 0.0;
+            (l.price, l.size, has)
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, false)
         };
 
         let fade = row_fade(intro_at, i, h, Duration::from_millis(INTRO_REVEAL_MS));
-        let p = fmt_price(price);
-        let s = fmt_size(size);
+        let p = if has_data {
+            fmt_price(price)
+        } else {
+            String::new()
+        };
+        let s = if has_data {
+            fmt_size(size)
+        } else {
+            String::new()
+        };
         let zebra_target = if i % 2 == 0 {
             Color::Rgb(14, 20, 32)
         } else {
@@ -1004,14 +1026,18 @@ fn render_book_side(
         ));
         spans.push(Span::raw(" "));
 
-        let t = if price > 0.0 && max_p > min_p && min_p.is_finite() && max_p.is_finite() {
+        let t = if has_data && max_p > min_p && min_p.is_finite() && max_p.is_finite() {
             ((price - min_p) / (max_p - min_p)) as f32
         } else {
             0.5
         }
         .clamp(0.0, 1.0);
         let base = if is_ask { theme.sell } else { theme.buy };
-        let price_color = orderbook_price_gradient(theme, base, t);
+        let price_color = if has_data {
+            orderbook_price_gradient(theme, base, t)
+        } else {
+            zebra
+        };
         spans.push(Span::styled(
             format!("{:^width$}", p, width = ORDERBOOK_PRICE_W),
             Style::default()
@@ -1047,14 +1073,18 @@ fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &T
     let best_ask = state.asks.first().map(|l| l.price);
     let best_bid = state.bids.first().map(|l| l.price);
 
-    let (spread, mid) = match (best_bid, best_ask) {
-        (Some(b), Some(a)) if a > 0.0 && b > 0.0 => (a - b, (a + b) / 2.0),
-        _ => (0.0, 0.0),
-    };
-    let spread_bps = if mid > 0.0 {
-        (spread / mid) * 10_000.0
-    } else {
-        0.0
+    let (mid_s, spr_s, bps_s) = match (best_bid, best_ask) {
+        (Some(b), Some(a)) if a > 0.0 && b > 0.0 => {
+            let mid = (a + b) / 2.0;
+            let spr = a - b;
+            let bps = if mid > 0.0 {
+                (spr / mid) * 10_000.0
+            } else {
+                0.0
+            };
+            (fmt_price(mid), fmt_price(spr), format!("{:>4.1}", bps))
+        }
+        _ => (String::new(), String::new(), String::new()),
     };
 
     let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
@@ -1065,8 +1095,16 @@ fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &T
         area,
     );
 
-    let left = format!("mid {}", fmt_price(mid));
-    let right = format!("spr {} {:>4.1}", fmt_price(spread), spread_bps);
+    let left = if mid_s.is_empty() {
+        "mid".to_string()
+    } else {
+        format!("mid {mid_s}")
+    };
+    let right = if spr_s.is_empty() {
+        "spr".to_string()
+    } else {
+        format!("spr {spr_s} {bps_s}")
+    };
 
     let line = Line::from(vec![
         Span::styled(
