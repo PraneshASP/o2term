@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "lil terminal app to monitor o2.app markets"
 authors = ["PraneshASP <praneshas2000@gmail.com>"]
 license = "MIT"
+readme = "README.md"
+keywords = ["tui", "terminal", "trading", "crypto", "orderbook"]
+categories = ["command-line-utilities", "visualization"]
+rust-version = "1.85"
 edition = "2024"
+include = ["src/**", "Cargo.toml", "README.md", "LICENSE", "assets/**"]
 
 [dependencies]
 crossterm = "0.28.1"
