@@ -10,6 +10,7 @@ use crate::{
     theme::Theme,
 };
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone};
+use ratatui::widgets::canvas::{Canvas, Line as CanvasLine};
 use ratatui::{
     Frame,
     layout::Layout,
@@ -22,16 +23,27 @@ const FLOW_PANEL_HEIGHT: u16 = 2 + 1 + FLOW_TABLE_ROWS;
 
 const ORDERBOOK_SIZE_W: usize = 16;
 const ORDERBOOK_PRICE_W: usize = 18;
+const ORDERBOOK_USD_W: usize = 16;
 const ORDERBOOK_GAP_W: usize = 1;
 
 const TAPE_TIME_W: usize = 8;
 const TAPE_SIDE_W: usize = 4;
 const TAPE_PRICE_W: usize = 18;
 const TAPE_SIZE_W: usize = 16;
+const TAPE_USD_W: usize = 16;
 const TAPE_GAP_W: usize = 1;
 const TAPE_TEXT_W: u16 =
     (TAPE_TIME_W + TAPE_GAP_W + TAPE_SIDE_W + TAPE_GAP_W + TAPE_PRICE_W + TAPE_GAP_W + TAPE_SIZE_W)
         as u16;
+const TAPE_TEXT_W_USD: u16 = (TAPE_TIME_W
+    + TAPE_GAP_W
+    + TAPE_SIDE_W
+    + TAPE_GAP_W
+    + TAPE_PRICE_W
+    + TAPE_GAP_W
+    + TAPE_SIZE_W
+    + TAPE_GAP_W
+    + TAPE_USD_W) as u16;
 
 const INTRO_REVEAL_MS: u64 = 650;
 
@@ -153,6 +165,15 @@ fn render_markets(
     let inner = inset(block.inner(area), 1, 0);
     frame.render_widget(block, area);
 
+    let selected_symbol = {
+        let idx = ui.markets.selected().unwrap_or(0);
+        state
+            .markets
+            .get(idx)
+            .or_else(|| state.markets.first())
+            .map(|m| m.symbol.clone())
+    };
+
     if inner.height >= 1 {
         let header = Line::from(vec![
             Span::styled(
@@ -216,24 +237,38 @@ fn render_markets(
 
     frame.render_stateful_widget(list, list_area, &mut ui.markets);
 
-    // small hint row inside the panel (top-right vibe)
+    // bottom link row inside the panel
     if inner.height >= 2 {
-        let hint = Paragraph::new(Line::from(vec![
-            Span::styled("j/k", Style::default().fg(theme.muted)),
-            Span::raw(" move  "),
-            Span::styled("r", Style::default().fg(theme.muted)),
-            Span::raw(" refresh"),
-        ]))
-        .alignment(Alignment::Right)
-        .style(theme.dim);
-
         let hint_area = Rect {
             x: inner.x,
             y: inner.y + inner.height - 1,
             width: inner.width,
             height: 1,
         };
-        frame.render_widget(hint, hint_area);
+
+        let url = selected_symbol
+            .as_deref()
+            .map(o2_trade_url)
+            .unwrap_or_default();
+
+        let line = if url.is_empty() {
+            Line::from(vec![
+                Span::styled("View on o2.app ", Style::default().fg(theme.muted)),
+                Span::styled("—", Style::default().fg(theme.muted)),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled("🔥 Trade on o2: ", Style::default().fg(theme.muted)),
+                Span::styled(
+                    fit_to_width(url, hint_area.width as usize),
+                    Style::default().fg(theme.accent),
+                ),
+            ])
+        };
+        frame.render_widget(
+            Paragraph::new(line).style(Style::default().bg(theme.bg)),
+            hint_area,
+        );
     }
 }
 
@@ -250,8 +285,9 @@ fn render_stats(frame: &mut Frame, area: Rect, state: &AppState, ui: &UiState, t
     let sym = selected
         .map(|m| m.symbol.clone())
         .unwrap_or_else(|| "-".to_string());
-    let last = selected
-        .map(|m| fmt_price(m.last))
+    let vol_24h = selected
+        .and_then(|m| m.quote_volume_24h)
+        .map(|v| fmt_usd(v / DISPLAY_SCALE))
         .unwrap_or_else(|| "-".to_string());
     let change = selected.map(|m| m.change_24h).unwrap_or(0.0);
     let change_style = if change >= 0.0 { theme.buy } else { theme.sell };
@@ -301,7 +337,7 @@ fn render_stats(frame: &mut Frame, area: Rect, state: &AppState, ui: &UiState, t
 
     let row1 = Row::new(vec![
         cell("Symbol", sym, Style::default().fg(theme.fg)),
-        cell("Last", last, Style::default().fg(theme.fg)),
+        cell("Vol 24h", vol_24h, Style::default().fg(theme.fg)),
         cell(
             "Change",
             format!("{:+.2}%", change),
@@ -659,30 +695,29 @@ fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, th
     let y_bounds = [min - pad_y, max + pad_y];
     let x_bounds = [0.0, (points.len().saturating_sub(1)) as f64];
 
-    let dataset = vec![
-        Dataset::default()
-            .marker(symbols::Marker::Braille)
-            .style(Style::default().fg(theme.accent))
-            .graph_type(GraphType::Line)
-            .data(&points),
-    ];
-
-    let chart = Chart::new(dataset)
-        .style(Style::default().bg(theme.bg))
-        .x_axis(
-            Axis::default()
-                .bounds(x_bounds)
-                .labels(Vec::<Line>::new())
-                .style(theme.dim),
-        )
-        .y_axis(
-            Axis::default()
-                .bounds(y_bounds)
-                .labels(Vec::<Line>::new())
-                .style(theme.dim),
-        );
-
-    frame.render_widget(chart, rows[0]);
+    // Use Canvas instead of Chart so we don't pay for axis gutters; the plot uses the full width.
+    frame.render_widget(
+        Block::default().style(Style::default().bg(theme.bg)),
+        rows[0],
+    );
+    let canvas = Canvas::default()
+        .marker(symbols::Marker::Braille)
+        .x_bounds(x_bounds)
+        .y_bounds(y_bounds)
+        .paint(|ctx| {
+            for w in 1..points.len() {
+                let (x1, y1) = points[w - 1];
+                let (x2, y2) = points[w];
+                ctx.draw(&CanvasLine {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    color: theme.accent,
+                });
+            }
+        });
+    frame.render_widget(canvas, rows[0]);
 
     let (first, last, min, max) = price_stats(&series);
     let change = if first > 0.0 {
@@ -725,6 +760,8 @@ fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, th
                 .unwrap_or_else(|| "-".to_string()),
             Style::default().fg(theme.muted),
         ),
+        Span::raw("  "),
+        Span::styled("• 1s median", theme.dim),
     ]);
     frame.render_widget(
         Paragraph::new(label).style(Style::default().bg(theme.bg)),
@@ -926,17 +963,41 @@ fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &The
         width: inner.width,
         height: 1,
     };
-    let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let text_width_base = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let text_width_usd = (ORDERBOOK_SIZE_W
+        + ORDERBOOK_GAP_W
+        + ORDERBOOK_PRICE_W
+        + ORDERBOOK_GAP_W
+        + ORDERBOOK_USD_W) as u16;
+    let show_usd = inner.width >= text_width_usd;
+    let text_width = if show_usd {
+        text_width_usd
+    } else {
+        text_width_base
+    };
     let header_text_area = centered_h(header_area, text_width);
     let header = Line::from(vec![
         Span::styled(
-            format!("{:^width$}", "SIZE", width = ORDERBOOK_SIZE_W),
+            format!(
+                "{:^width$}",
+                if show_usd { "SIZE" } else { "SIZE · USD" },
+                width = ORDERBOOK_SIZE_W
+            ),
             Style::default().fg(theme.muted),
         ),
         Span::raw(" "),
         Span::styled(
             format!("{:^width$}", "PRICE", width = ORDERBOOK_PRICE_W),
             Style::default().fg(theme.accent),
+        ),
+        Span::raw(if show_usd { " " } else { "" }),
+        Span::styled(
+            if show_usd {
+                format!("{:^width$}", "USD", width = ORDERBOOK_USD_W)
+            } else {
+                String::new()
+            },
+            Style::default().fg(theme.muted),
         ),
     ]);
     frame.render_widget(
@@ -962,9 +1023,25 @@ fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &The
         ])
         .split(inner);
 
-    render_book_side(frame, rows[1], &state.asks, theme, true, state.intro_at);
-    render_spread_line(frame, rows[2], state, theme);
-    render_book_side(frame, rows[3], &state.bids, theme, false, state.intro_at);
+    render_book_side(
+        frame,
+        rows[1],
+        &state.asks,
+        theme,
+        true,
+        show_usd,
+        state.intro_at,
+    );
+    render_spread_line(frame, rows[2], state, theme, show_usd);
+    render_book_side(
+        frame,
+        rows[3],
+        &state.bids,
+        theme,
+        false,
+        show_usd,
+        state.intro_at,
+    );
 }
 
 fn render_book_side(
@@ -973,15 +1050,23 @@ fn render_book_side(
     levels: &[crate::models::BookLevel],
     theme: &Theme,
     is_ask: bool,
+    show_usd: bool,
     intro_at: Option<Instant>,
 ) {
     let mut lines = Vec::new();
     let h = area.height as usize;
-    let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let text_width = if show_usd {
+        (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W + ORDERBOOK_GAP_W + ORDERBOOK_USD_W)
+            as u16
+    } else {
+        (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16
+    };
     let text_area = centered_h(area, text_width);
 
+    let visible: Vec<&crate::models::BookLevel> = levels.iter().take(h).collect();
+    let visible_len = visible.len();
     let (mut min_p, mut max_p) = (f64::MAX, f64::MIN);
-    for lvl in levels.iter().take(h) {
+    for lvl in visible.iter().copied() {
         if lvl.price > 0.0 {
             min_p = min_p.min(lvl.price);
             max_p = max_p.max(lvl.price);
@@ -989,7 +1074,20 @@ fn render_book_side(
     }
 
     for i in 0..h {
-        let lvl = levels.get(i);
+        // Asks: show higher asks at the top and best (lowest) ask at the bottom.
+        // Bids: keep best (highest) bid at the top.
+        let lvl = if is_ask {
+            let pad = h.saturating_sub(visible_len);
+            if i < pad {
+                None
+            } else {
+                let j = visible_len.saturating_sub(1).saturating_sub(i - pad);
+                visible.get(j).copied()
+            }
+        } else {
+            visible.get(i).copied()
+        };
+
         let (price, size, has_data) = if let Some(l) = lvl {
             let has = l.price > 0.0 && l.size > 0.0;
             (l.price, l.size, has)
@@ -1003,8 +1101,20 @@ fn render_book_side(
         } else {
             String::new()
         };
+        let usd = if has_data {
+            fmt_usd_value(price, size)
+        } else {
+            String::new()
+        };
         let s = if has_data {
-            fmt_size(size)
+            fmt_qty(size)
+        } else {
+            String::new()
+        };
+        let size_cell = if show_usd {
+            s
+        } else if has_data {
+            fit_to_width(format!("{s} {usd}"), ORDERBOOK_SIZE_W)
         } else {
             String::new()
         };
@@ -1021,17 +1131,21 @@ fn render_book_side(
         let mut spans = Vec::new();
 
         spans.push(Span::styled(
-            format!("{:^width$}", s, width = ORDERBOOK_SIZE_W),
+            format!("{:^width$}", size_cell, width = ORDERBOOK_SIZE_W),
             Style::default().fg(blend_color(zebra, theme.muted, fade)),
         ));
         spans.push(Span::raw(" "));
 
-        let t = if has_data && max_p > min_p && min_p.is_finite() && max_p.is_finite() {
+        let mut t = if has_data && max_p > min_p && min_p.is_finite() && max_p.is_finite() {
             ((price - min_p) / (max_p - min_p)) as f32
         } else {
             0.5
         }
         .clamp(0.0, 1.0);
+        // For asks, invert so the best (lowest) ask is brightest (matches bids, where best is highest).
+        if is_ask {
+            t = 1.0 - t;
+        }
         let base = if is_ask { theme.sell } else { theme.buy };
         let price_color = if has_data {
             orderbook_price_gradient(theme, base, t)
@@ -1044,6 +1158,13 @@ fn render_book_side(
                 .fg(blend_color(zebra, price_color, fade))
                 .add_modifier(Modifier::BOLD),
         ));
+        if show_usd {
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(
+                format!("{:^width$}", usd, width = ORDERBOOK_USD_W),
+                Style::default().fg(blend_color(zebra, theme.muted, fade)),
+            ));
+        }
 
         // Render row background
         let row_area = Rect {
@@ -1069,7 +1190,13 @@ fn orderbook_price_gradient(theme: &Theme, base: Color, t: f32) -> Color {
     blend_color(c, theme.fg, 0.10 * t)
 }
 
-fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
+fn render_spread_line(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    theme: &Theme,
+    show_usd: bool,
+) {
     let best_ask = state.asks.first().map(|l| l.price);
     let best_bid = state.bids.first().map(|l| l.price);
 
@@ -1087,7 +1214,12 @@ fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &T
         _ => (String::new(), String::new(), String::new()),
     };
 
-    let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let text_width = if show_usd {
+        (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W + ORDERBOOK_GAP_W + ORDERBOOK_USD_W)
+            as u16
+    } else {
+        (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16
+    };
     let text_area = centered_h(area, text_width);
 
     frame.render_widget(
@@ -1116,6 +1248,15 @@ fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &T
             format!("{:^width$}", right, width = ORDERBOOK_PRICE_W),
             Style::default().fg(theme.accent),
         ),
+        Span::raw(if show_usd { " " } else { "" }),
+        Span::styled(
+            if show_usd {
+                format!("{:^width$}", "", width = ORDERBOOK_USD_W)
+            } else {
+                String::new()
+            },
+            Style::default().fg(theme.muted),
+        ),
     ]);
     frame.render_widget(
         Paragraph::new(line).style(Style::default().bg(Color::Rgb(18, 24, 36)).fg(theme.fg)),
@@ -1127,6 +1268,13 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     let block = panel("Trades", theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
+
+    let show_usd = inner.width >= TAPE_TEXT_W_USD;
+    let text_width = if show_usd {
+        TAPE_TEXT_W_USD
+    } else {
+        TAPE_TEXT_W
+    };
 
     if inner.height >= 1 {
         let header = Line::from(vec![
@@ -1146,7 +1294,20 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
             ),
             Span::raw(" "),
             Span::styled(
-                format!("{:>width$}", "SIZE", width = TAPE_SIZE_W),
+                format!(
+                    "{:>width$}",
+                    if show_usd { "SIZE" } else { "SIZE · USD" },
+                    width = TAPE_SIZE_W
+                ),
+                Style::default().fg(theme.muted),
+            ),
+            Span::raw(if show_usd { " " } else { "" }),
+            Span::styled(
+                if show_usd {
+                    format!("{:>width$}", "USD", width = TAPE_USD_W)
+                } else {
+                    String::new()
+                },
                 Style::default().fg(theme.muted),
             ),
         ]);
@@ -1156,7 +1317,7 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
             width: inner.width,
             height: 1,
         };
-        let header_text_area = centered_h(header_area, TAPE_TEXT_W);
+        let header_text_area = centered_h(header_area, text_width);
         frame.render_widget(
             Block::default().style(Style::default().bg(Color::Rgb(18, 24, 36))),
             header_area,
@@ -1197,6 +1358,14 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
         let age = received_at.elapsed().saturating_sub(delay);
         let fade = fade01(age, Duration::from_millis(260));
 
+        let usd = fmt_usd_value(t.price, t.size);
+        let size_s = fmt_qty(t.size);
+        let size_cell = if show_usd {
+            size_s
+        } else {
+            fit_to_width(format!("{size_s} {usd}"), TAPE_SIZE_W)
+        };
+
         let line = Line::from(vec![
             Span::styled(
                 format!("{:<width$}", fmt_trade_time(&t.ts), width = TAPE_TIME_W),
@@ -1220,7 +1389,16 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
             ),
             Span::raw(" "),
             Span::styled(
-                format!("{:>width$}", fmt_size(t.size), width = TAPE_SIZE_W),
+                format!("{:>width$}", size_cell, width = TAPE_SIZE_W),
+                Style::default().fg(blend_color(row_bg, theme.muted, fade)),
+            ),
+            Span::raw(if show_usd { " " } else { "" }),
+            Span::styled(
+                if show_usd {
+                    format!("{:>width$}", usd, width = TAPE_USD_W)
+                } else {
+                    String::new()
+                },
                 Style::default().fg(blend_color(row_bg, theme.muted, fade)),
             ),
         ])
@@ -1234,7 +1412,7 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
         width: inner.width,
         height: inner.height.saturating_sub(1),
     };
-    let list_text_area = centered_h(list_area, TAPE_TEXT_W);
+    let list_text_area = centered_h(list_area, text_width);
     let para = Paragraph::new(lines).style(Style::default().bg(theme.bg));
     frame.render_widget(para, list_text_area);
 }
@@ -1532,6 +1710,90 @@ fn fmt_size(x: f64) -> String {
     fmt_num(x)
 }
 
+fn fmt_qty(x: f64) -> String {
+    fmt_with_commas(x / DISPLAY_SCALE, NUM_DECIMALS)
+}
+
+fn fmt_usd_value(price: f64, size: f64) -> String {
+    let p = price / DISPLAY_SCALE;
+    let q = size / DISPLAY_SCALE;
+    fmt_usd(p * q)
+}
+
 fn fmt_num(x: f64) -> String {
     format!("{:.*}", NUM_DECIMALS, x / DISPLAY_SCALE)
+}
+
+fn fmt_usd(v: f64) -> String {
+    if !v.is_finite() {
+        return "-".to_string();
+    }
+    let sign = if v < 0.0 { "-" } else { "" };
+    let a = v.abs();
+
+    let s = if a >= 1_000_000_000_000.0 {
+        format!("{:.2}T", a / 1_000_000_000_000.0)
+    } else if a >= 1_000_000_000.0 {
+        format!("{:.2}B", a / 1_000_000_000.0)
+    } else if a >= 1_000_000.0 {
+        format!("{:.2}M", a / 1_000_000.0)
+    } else if a >= 1_000.0 {
+        format!("{:.2}k", a / 1_000.0)
+    } else {
+        fmt_with_commas(a, 2)
+    };
+
+    format!("{sign}${s}")
+}
+
+fn fmt_with_commas(v: f64, decimals: usize) -> String {
+    if !v.is_finite() {
+        return "-".to_string();
+    }
+    let v = v.abs();
+    let s = format!("{:.*}", decimals, v);
+    let (int_part, frac_part) = match s.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (s.as_str(), ""),
+    };
+
+    let mut out_int = String::with_capacity(int_part.len() + int_part.len() / 3);
+    for (i, ch) in int_part.chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            out_int.push(',');
+        }
+        out_int.push(ch);
+    }
+    let out_int: String = out_int.chars().rev().collect();
+
+    if decimals == 0 {
+        return out_int;
+    }
+
+    let mut out = String::with_capacity(out_int.len() + 1 + frac_part.len());
+    out.push_str(&out_int);
+    out.push('.');
+    out.push_str(frac_part);
+    out
+}
+
+fn fit_to_width(mut s: String, width: usize) -> String {
+    if s.len() > width {
+        s.truncate(width);
+    }
+    s
+}
+
+fn o2_trade_url(symbol: &str) -> String {
+    let sym = symbol
+        .trim()
+        .replace('-', "_")
+        .replace('/', "_")
+        .replace(' ', "")
+        .to_ascii_uppercase();
+    if sym.is_empty() {
+        String::new()
+    } else {
+        format!("https://trade.o2.app/?symbol={sym}")
+    }
 }

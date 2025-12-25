@@ -14,11 +14,20 @@ pub enum Command {
         trade_count: usize,
         precision: u32,
     },
+    LoadTicker {
+        market_id: String,
+    },
 }
 
 #[derive(Debug)]
 pub enum AppMsg {
     MarketsLoaded(Vec<Market>),
+    TickerLoaded {
+        market_id: String,
+        last: f64,
+        change_24h: f64,
+        quote_volume_24h: Option<f64>,
+    },
     MarketDataLoaded {
         bids: Vec<BookLevel>,
         asks: Vec<BookLevel>,
@@ -85,6 +94,22 @@ pub fn net_worker(cmd_rx: mpsc::Receiver<Command>, msg_tx: mpsc::Sender<AppMsg>)
                     }
                 }
             }
+            Command::LoadTicker { market_id } => {
+                let result = rt.block_on(fetch_ticker_fields(&client, &market_id));
+                match result {
+                    Ok((last, chg, quote_volume_24h)) => {
+                        let _ = msg_tx.send(AppMsg::TickerLoaded {
+                            market_id,
+                            last,
+                            change_24h: chg,
+                            quote_volume_24h,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = msg_tx.send(AppMsg::Error(format!("ticker: {e}")));
+                    }
+                }
+            }
         }
     }
 }
@@ -128,21 +153,26 @@ async fn fetch_markets(client: &reqwest::Client) -> std::result::Result<Vec<Mark
         if id.is_empty() || symbol.is_empty() {
             continue;
         }
-        let (last, chg) = match fetch_ticker_fields(client, &id).await {
-            Ok((last, chg)) => (last, chg),
+        let (last, chg, quote_volume_24h) = match fetch_ticker_fields(client, &id).await {
+            Ok((last, chg, qv)) => (last, chg, qv),
             Err(_) => {
                 let last = get_f64(obj, &["last", "last_price", "price"]).unwrap_or(0.0);
                 let chg = get_f64(obj, &["change_24h", "price_change_24h", "changePercent24h"])
                     .unwrap_or(0.0);
-                (last, chg)
+                (last, chg, None)
             }
         };
+
+        if last == 0.0 || chg == 0.0 {
+            continue;
+        }
 
         out.push(Market {
             id,
             symbol,
             last,
             change_24h: chg,
+            quote_volume_24h,
         });
     }
 
@@ -154,7 +184,7 @@ async fn fetch_markets(client: &reqwest::Client) -> std::result::Result<Vec<Mark
 async fn fetch_ticker_fields(
     client: &reqwest::Client,
     market_id: &str,
-) -> std::result::Result<(f64, f64), String> {
+) -> std::result::Result<(f64, f64, Option<f64>), String> {
     let url = format!(
         "{BASE_URL}/v1/markets/ticker?market_id={}",
         urlencoding::encode(market_id)
@@ -179,7 +209,8 @@ async fn fetch_ticker_fields(
     let percent =
         get_f64_obj(obj, &["percentage", "changePercent", "change_percent"]).unwrap_or(0.0);
     let change = percent * 100.0;
-    Ok((last, change))
+    let quote_vol = get_f64_obj(obj, &["quote_volume", "quoteVolume", "quote_vol"]);
+    Ok((last, change, quote_vol))
 }
 
 async fn fetch_trades(

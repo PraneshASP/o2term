@@ -87,6 +87,9 @@ impl App {
             if self.last_refresh.elapsed() >= REFRESH_EVERY {
                 self.last_refresh = Instant::now();
                 if let Some(mid) = self.state.selected_market_id.clone() {
+                    let _ = self.cmd_tx.send(Command::LoadTicker {
+                        market_id: mid.clone(),
+                    });
                     let _ = self.cmd_tx.send(Command::LoadMarketData {
                         market_id: mid,
                         depth_levels: DEPTH_LEVELS,
@@ -125,6 +128,9 @@ impl App {
             KeyCode::Char('r') => {
                 let _ = self.cmd_tx.send(Command::LoadMarkets);
                 if let Some(mid) = self.state.selected_market_id.clone() {
+                    let _ = self.cmd_tx.send(Command::LoadTicker {
+                        market_id: mid.clone(),
+                    });
                     let _ = self.cmd_tx.send(Command::LoadMarketData {
                         market_id: mid,
                         depth_levels: DEPTH_LEVELS,
@@ -179,6 +185,9 @@ impl App {
 
     fn request_selected_market_data(&mut self) {
         if let Some(mid) = self.state.selected_market_id.clone() {
+            let _ = self.cmd_tx.send(Command::LoadTicker {
+                market_id: mid.clone(),
+            });
             let _ = self.cmd_tx.send(Command::LoadMarketData {
                 market_id: mid,
                 depth_levels: DEPTH_LEVELS,
@@ -239,6 +248,19 @@ impl App {
                     self.state.last_trade_flash = Some(Instant::now());
                 }
                 self.state.status = "Live".to_string();
+                self.state.last_update = Some(Instant::now());
+            }
+            AppMsg::TickerLoaded {
+                market_id,
+                last,
+                change_24h,
+                quote_volume_24h,
+            } => {
+                if let Some(m) = self.state.markets.iter_mut().find(|m| m.id == market_id) {
+                    m.last = last;
+                    m.change_24h = change_24h;
+                    m.quote_volume_24h = quote_volume_24h;
+                }
                 self.state.last_update = Some(Instant::now());
             }
             AppMsg::Status(s) => {

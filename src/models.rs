@@ -4,6 +4,7 @@ pub struct Market {
     pub symbol: String,
     pub last: f64,
     pub change_24h: f64,
+    pub quote_volume_24h: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
