@@ -14,12 +14,6 @@ use crate::{
 
 const DEPTH_DELTA_LEVELS: usize = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewMode {
-    Main,
-    Widgets,
-}
-
 #[derive(Debug, Default)]
 pub struct AppState {
     pub markets: Vec<Market>,
@@ -49,7 +43,6 @@ pub struct App {
     msg_rx: mpsc::Receiver<AppMsg>,
     last_refresh: Instant,
     theme: Theme,
-    view: ViewMode,
 }
 
 impl App {
@@ -71,7 +64,6 @@ impl App {
             msg_rx,
             last_refresh: Instant::now(),
             theme: Theme::dark_modern(),
-            view: ViewMode::Main,
         }
     }
 
@@ -97,8 +89,7 @@ impl App {
                 }
             }
 
-            terminal
-                .draw(|f| ui::draw(f, &mut self.state, &mut self.ui, &self.theme, self.view))?;
+            terminal.draw(|f| ui::draw(f, &mut self.state, &mut self.ui, &self.theme))?;
 
             // handle keys with a timeout so the loop keeps ticking
             if event::poll(POLL_KEYS)? {
@@ -135,12 +126,6 @@ impl App {
                     });
                 }
                 self.state.status = "Refreshing…".to_string();
-            }
-            KeyCode::Char('t') | KeyCode::Char('T') => {
-                self.view = match self.view {
-                    ViewMode::Main => ViewMode::Widgets,
-                    ViewMode::Widgets => ViewMode::Main,
-                };
             }
             _ => {}
         }

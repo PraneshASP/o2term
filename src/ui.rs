@@ -4,9 +4,9 @@ use std::{
 };
 
 use crate::{
-    app::{AppState, UiState, ViewMode},
+    app::{AppState, UiState},
     config::{DEPTH_LEVELS, DISPLAY_SCALE, NUM_DECIMALS, PRICE_DECIMALS},
-    models::{Side, Trade},
+    models::Side,
     theme::Theme,
 };
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeZone};
@@ -16,32 +16,21 @@ use ratatui::{prelude::*, widgets::*};
 const FLOW_TABLE_ROWS: u16 = 9;
 const FLOW_PANEL_HEIGHT: u16 = 2 + 1 + FLOW_TABLE_ROWS;
 
-pub fn draw(
-    frame: &mut Frame,
-    state: &mut AppState,
-    ui: &mut UiState,
-    theme: &Theme,
-    view: ViewMode,
-) {
+const ORDERBOOK_SIZE_W: usize = 16;
+const ORDERBOOK_PRICE_W: usize = 18;
+const ORDERBOOK_GAP_W: usize = 1;
+
+pub fn draw(frame: &mut Frame, state: &mut AppState, ui: &mut UiState, theme: &Theme) {
     // background fill
     frame.render_widget(
         Block::default().style(Style::default().bg(theme.bg)),
         frame.area(),
     );
 
-    match view {
-        ViewMode::Main => draw_main(frame, state, ui, theme, view),
-        ViewMode::Widgets => draw_widgets(frame, state, ui, theme, view),
-    }
+    draw_main(frame, state, ui, theme);
 }
 
-fn draw_main(
-    frame: &mut Frame,
-    state: &mut AppState,
-    ui: &mut UiState,
-    theme: &Theme,
-    view: ViewMode,
-) {
+fn draw_main(frame: &mut Frame, state: &mut AppState, ui: &mut UiState, theme: &Theme) {
     // outer layout: top gradient bar + main + footer
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -60,9 +49,9 @@ fn draw_main(
     let columns = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage(30),
-            Constraint::Percentage(40),
-            Constraint::Percentage(30),
+            Constraint::Percentage(33),
+            Constraint::Percentage(34),
+            Constraint::Percentage(33),
         ])
         .split(main);
 
@@ -88,77 +77,7 @@ fn draw_main(
     render_tape(frame, right_rows[0], state, theme);
     render_flow(frame, right_rows[1], state, theme);
 
-    render_footer(frame, footer, state, theme, view);
-}
-
-fn draw_widgets(
-    frame: &mut Frame,
-    state: &mut AppState,
-    ui: &mut UiState,
-    theme: &Theme,
-    view: ViewMode,
-) {
-    let outer = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .split(frame.area());
-
-    render_gradient_bar(frame, outer[0], theme);
-
-    let body = outer[1];
-    let footer = outer[2];
-
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage(33),
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-        ])
-        .split(body);
-
-    let left = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(33),
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-        ])
-        .split(cols[0]);
-    let mid = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(33),
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-        ])
-        .split(cols[1]);
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage(33),
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-        ])
-        .split(cols[2]);
-
-    render_widget_spread_vol(frame, left[0], state, theme);
-    render_widget_pressure(frame, left[1], state, theme);
-    render_widget_mini_tape(frame, left[2], state, theme);
-
-    render_widget_ema_trend(frame, mid[0], state, theme);
-    render_widget_trade_histogram(frame, mid[1], state, theme);
-    render_widget_micro_chart(frame, mid[2], state, theme);
-
-    render_widget_imbalance(frame, right[0], state, theme);
-    render_widget_orderbook_delta(frame, right[1], state, theme);
-    render_widget_price_ladder(frame, right[2], state, theme);
-
-    render_footer(frame, footer, state, theme, view);
+    render_footer(frame, footer, state, theme);
 }
 
 fn panel<'a>(title: &'a str, theme: &Theme) -> Block<'a> {
@@ -287,9 +206,7 @@ fn render_markets(
             Span::styled("j/k", Style::default().fg(theme.muted)),
             Span::raw(" move  "),
             Span::styled("r", Style::default().fg(theme.muted)),
-            Span::raw(" refresh  "),
-            Span::styled("t", Style::default().fg(theme.muted)),
-            Span::raw(" widgets"),
+            Span::raw(" refresh"),
         ]))
         .alignment(Alignment::Right)
         .style(theme.dim);
@@ -577,200 +494,6 @@ fn render_flow(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     frame.render_widget(table, body_area);
 }
 
-fn render_widget_spread_vol(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Spread & Vol", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 1 {
-        return;
-    }
-
-    let (best_bid, best_ask) = best_bid_ask(state);
-    let (spread, spread_bps) = match (best_bid, best_ask) {
-        (Some(b), Some(a)) if a > 0.0 && b > 0.0 => {
-            let spread = a - b;
-            let mid = (a + b) / 2.0;
-            let bps = if mid > 0.0 {
-                (spread / mid) * 10_000.0
-            } else {
-                0.0
-            };
-            (Some(spread), Some(bps))
-        }
-        _ => (None, None),
-    };
-
-    let prices = trade_prices(state, 30);
-    let vol_bps = trade_volatility_bps(&prices);
-
-    let Some(spread_bps) = spread_bps else {
-        let empty = Paragraph::new("No spread")
-            .style(theme.dim)
-            .alignment(Alignment::Center);
-        frame.render_widget(empty, inner);
-        return;
-    };
-    let vol_bps = vol_bps.unwrap_or(0.0);
-    let max_bps = spread_bps.max(vol_bps).max(1.0);
-
-    if inner.height == 1 {
-        let line = Line::from(vec![
-            Span::styled("spr ", Style::default().fg(theme.muted)),
-            Span::styled(format!("{:.1}", spread_bps), Style::default().fg(theme.fg)),
-            Span::raw("  "),
-            Span::styled("vol ", Style::default().fg(theme.muted)),
-            Span::styled(format!("{:.1}", vol_bps), Style::default().fg(theme.accent)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(theme.bg)),
-            inner,
-        );
-        return;
-    }
-
-    let rows = if inner.height >= 3 {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(inner)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Length(1)])
-            .split(inner)
-    };
-
-    let header = Line::from(vec![
-        Span::styled("Spread ", Style::default().fg(theme.muted)),
-        Span::styled(
-            spread.map(fmt_price).unwrap_or_else(|| "-".to_string()),
-            Style::default().fg(theme.fg),
-        ),
-    ]);
-    let gauge_spread = Gauge::default()
-        .ratio(spread_bps / max_bps)
-        .label(format!("spr {:.1} bps", spread_bps))
-        .gauge_style(Style::default().fg(theme.accent).bg(Color::Rgb(18, 24, 36)))
-        .style(Style::default().fg(theme.muted));
-    let gauge_vol = Gauge::default()
-        .ratio(vol_bps / max_bps)
-        .label(format!("vol {:.1} bps", vol_bps))
-        .gauge_style(
-            Style::default()
-                .fg(theme.accent2)
-                .bg(Color::Rgb(18, 24, 36)),
-        )
-        .style(Style::default().fg(theme.muted));
-
-    if rows.len() == 3 {
-        frame.render_widget(
-            Paragraph::new(header).style(Style::default().bg(theme.bg)),
-            rows[0],
-        );
-        frame.render_widget(gauge_spread, rows[1]);
-        frame.render_widget(gauge_vol, rows[2]);
-    } else {
-        frame.render_widget(gauge_spread, rows[0]);
-        frame.render_widget(gauge_vol, rows[1]);
-    }
-}
-
-fn render_widget_tape_speed(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Tape Speed", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 1 {
-        return;
-    }
-
-    let last_60 = trades_in_last_secs(state, 60);
-    let last_10 = trades_in_last_secs(state, 10);
-    let last_ts = state
-        .trades
-        .back()
-        .map(|t| fmt_trade_time(&t.ts))
-        .unwrap_or_else(|| "-".to_string());
-
-    let Some(count_60) = last_60 else {
-        let empty = Paragraph::new("No timestamps")
-            .style(theme.dim)
-            .alignment(Alignment::Center);
-        frame.render_widget(empty, inner);
-        return;
-    };
-    let count_10 = last_10.unwrap_or(0);
-    let max_count = count_60.max(count_10).max(1) as f64;
-    let ratio_60 = count_60 as f64 / max_count;
-    let ratio_10 = count_10 as f64 / max_count;
-
-    if inner.height == 1 {
-        let line = Line::from(vec![
-            Span::styled("1m ", Style::default().fg(theme.muted)),
-            Span::styled(count_60.to_string(), Style::default().fg(theme.fg)),
-            Span::raw("  "),
-            Span::styled("10s ", Style::default().fg(theme.muted)),
-            Span::styled(count_10.to_string(), Style::default().fg(theme.fg)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(theme.bg)),
-            inner,
-        );
-        return;
-    }
-
-    let rows = if inner.height >= 3 {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(inner)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Length(1)])
-            .split(inner)
-    };
-
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled("Last ", Style::default().fg(theme.muted)),
-        Span::styled(last_ts, Style::default().fg(theme.muted)),
-    ]))
-    .style(Style::default().bg(theme.bg));
-
-    let gauge_60 = Gauge::default()
-        .ratio(ratio_60)
-        .label(format!("1m {:>3}", count_60))
-        .gauge_style(Style::default().fg(theme.accent).bg(Color::Rgb(18, 24, 36)))
-        .style(Style::default().fg(theme.muted));
-    let gauge_10 = Gauge::default()
-        .ratio(ratio_10)
-        .label(format!("10s {:>3}", count_10))
-        .gauge_style(
-            Style::default()
-                .fg(theme.accent2)
-                .bg(Color::Rgb(18, 24, 36)),
-        )
-        .style(Style::default().fg(theme.muted));
-
-    if rows.len() == 3 {
-        frame.render_widget(header, rows[0]);
-        frame.render_widget(gauge_60, rows[1]);
-        frame.render_widget(gauge_10, rows[2]);
-    } else {
-        frame.render_widget(gauge_60, rows[0]);
-        frame.render_widget(gauge_10, rows[1]);
-    }
-}
-
 fn render_widget_pressure(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     let block = panel("Buy/Sell Pressure", theme);
     let inner = block.inner(area);
@@ -863,104 +586,8 @@ fn render_pressure_bar(frame: &mut Frame, area: Rect, ratio: f64, theme: &Theme)
     }
 }
 
-fn render_widget_ema_trend(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("EMA Trend", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 2 {
-        return;
-    }
-
-    let series = bucketed_trade_prices(state, 1, inner.width as usize);
-    if series.len() < 2 {
-        let empty = Paragraph::new("No trades")
-            .style(theme.dim)
-            .alignment(Alignment::Center);
-        frame.render_widget(empty, inner);
-        return;
-    }
-
-    let points: Vec<(f64, f64)> = series
-        .iter()
-        .enumerate()
-        .map(|(i, v)| (i as f64, *v))
-        .collect();
-    let (first, last, min, max) = price_stats(&series);
-    let pad_y = (max - min).abs().max(1.0) * 0.05;
-    let y_bounds = [min - pad_y, max + pad_y];
-    let x_bounds = [0.0, (points.len().saturating_sub(1)) as f64];
-
-    let rows = if inner.height >= 4 {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(2), Constraint::Length(1)])
-            .split(inner)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(inner)
-    };
-
-    let dataset = vec![
-        Dataset::default()
-            .name("EMA")
-            .marker(symbols::Marker::Braille)
-            .style(Style::default().fg(theme.accent))
-            .graph_type(GraphType::Line)
-            .data(&points),
-    ];
-
-    let chart = Chart::new(dataset)
-        .style(Style::default().bg(theme.bg))
-        .x_axis(
-            Axis::default()
-                .bounds(x_bounds)
-                .style(Style::default().fg(theme.muted)),
-        )
-        .y_axis(
-            Axis::default()
-                .bounds(y_bounds)
-                .style(Style::default().fg(theme.muted))
-                .labels(vec![
-                    Span::styled(fmt_price(y_bounds[0]), Style::default().fg(theme.muted)),
-                    Span::styled(fmt_price(y_bounds[1]), Style::default().fg(theme.muted)),
-                ]),
-        );
-
-    frame.render_widget(chart, rows[0]);
-
-    let change = if first > 0.0 {
-        Some(((last - first) / first) * 100.0)
-    } else {
-        None
-    };
-    let change_style = match change {
-        Some(v) if v >= 0.0 => theme.buy,
-        Some(_) => theme.sell,
-        None => theme.muted,
-    };
-    let label = Line::from(vec![
-        Span::styled("EMA ", Style::default().fg(theme.muted)),
-        Span::styled(fmt_price(last), Style::default().fg(theme.fg)),
-        Span::raw("  "),
-        Span::styled("Chg ", Style::default().fg(theme.muted)),
-        Span::styled(
-            change
-                .map(|v| format!("{:+.2}%", v))
-                .unwrap_or_else(|| "-".to_string()),
-            Style::default().fg(change_style),
-        ),
-    ]);
-    frame.render_widget(
-        Paragraph::new(label).style(Style::default().bg(theme.bg)),
-        rows[1],
-    );
-}
-
 fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Micro Chart", theme);
+    let block = panel("Pulse", theme);
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -984,13 +611,23 @@ fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, th
     } else {
         series
     };
-    let data = sparkline_from_series(&series, 8);
-    let spark = Sparkline::default()
-        .data(&data)
-        .style(Style::default().fg(theme.accent));
 
     if inner.height == 1 {
-        frame.render_widget(spark, inner);
+        let change = series.last().unwrap_or(&0.0) - series.first().unwrap_or(&0.0);
+        let ch_style = if change >= 0.0 { theme.buy } else { theme.sell };
+        let line = Line::from(vec![
+            Span::styled("Pulse ", Style::default().fg(theme.muted)),
+            Span::styled(
+                if change >= 0.0 { "▲" } else { "▼" },
+                Style::default().fg(ch_style).add_modifier(Modifier::BOLD),
+            ),
+        ]);
+        frame.render_widget(
+            Paragraph::new(line)
+                .alignment(Alignment::Center)
+                .style(Style::default().bg(theme.bg)),
+            inner,
+        );
         return;
     }
 
@@ -999,7 +636,40 @@ fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, th
         .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(inner);
 
-    frame.render_widget(spark, rows[0]);
+    let points: Vec<(f64, f64)> = series
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i as f64, *v))
+        .collect();
+    let (_first, _last, min, max) = price_stats(&series);
+    let pad_y = (max - min).abs().max(1.0) * 0.05;
+    let y_bounds = [min - pad_y, max + pad_y];
+    let x_bounds = [0.0, (points.len().saturating_sub(1)) as f64];
+
+    let dataset = vec![
+        Dataset::default()
+            .marker(symbols::Marker::Braille)
+            .style(Style::default().fg(theme.accent))
+            .graph_type(GraphType::Line)
+            .data(&points),
+    ];
+
+    let chart = Chart::new(dataset)
+        .style(Style::default().bg(theme.bg))
+        .x_axis(
+            Axis::default()
+                .bounds(x_bounds)
+                .labels(Vec::<Line>::new())
+                .style(theme.dim),
+        )
+        .y_axis(
+            Axis::default()
+                .bounds(y_bounds)
+                .labels(Vec::<Line>::new())
+                .style(theme.dim),
+        );
+
+    frame.render_widget(chart, rows[0]);
 
     let (first, last, min, max) = price_stats(&series);
     let change = if first > 0.0 {
@@ -1030,7 +700,7 @@ fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, th
         Span::styled("Chg ", Style::default().fg(theme.muted)),
         Span::styled(
             change
-                .map(|v| format!("{:+.2}%", v))
+                .map(|v| format!("{:+.4}%", v))
                 .unwrap_or_else(|| "-".to_string()),
             Style::default().fg(change_style),
         ),
@@ -1046,166 +716,6 @@ fn render_widget_micro_chart(frame: &mut Frame, area: Rect, state: &AppState, th
     frame.render_widget(
         Paragraph::new(label).style(Style::default().bg(theme.bg)),
         rows[1],
-    );
-}
-
-fn render_widget_trade_histogram(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Trade Size Histogram", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 2 {
-        return;
-    }
-
-    let trades: Vec<Trade> = state.trades.iter().rev().take(80).cloned().collect();
-    let Some([s, m, l, xl]) = size_buckets(&trades) else {
-        let empty = Paragraph::new("No trade sizes")
-            .style(theme.dim)
-            .alignment(Alignment::Center);
-        frame.render_widget(empty, inner);
-        return;
-    };
-
-    let max = s.max(m).max(l).max(xl).max(1) as u64;
-    let bars = vec![
-        Bar::default()
-            .value(s as u64)
-            .label(Line::from("S"))
-            .text_value(format!("{s}"))
-            .style(Style::default().fg(theme.accent)),
-        Bar::default()
-            .value(m as u64)
-            .label(Line::from("M"))
-            .text_value(format!("{m}"))
-            .style(Style::default().fg(theme.accent)),
-        Bar::default()
-            .value(l as u64)
-            .label(Line::from("L"))
-            .text_value(format!("{l}"))
-            .style(Style::default().fg(theme.accent2)),
-        Bar::default()
-            .value(xl as u64)
-            .label(Line::from("XL"))
-            .text_value(format!("{xl}"))
-            .style(Style::default().fg(theme.accent2)),
-    ];
-
-    let chart = BarChart::default()
-        .data(BarGroup::default().bars(&bars))
-        .max(max)
-        .bar_width(3)
-        .bar_gap(1)
-        .value_style(Style::default().fg(theme.bg))
-        .label_style(Style::default().fg(theme.muted))
-        .style(Style::default().bg(theme.bg));
-
-    frame.render_widget(chart, inner);
-}
-
-fn render_widget_price_ladder(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Price Ladder", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 2 {
-        return;
-    }
-
-    let prices = trade_prices(state, 80);
-    if prices.is_empty() {
-        let empty = Paragraph::new("No trades")
-            .style(theme.dim)
-            .alignment(Alignment::Center);
-        frame.render_widget(empty, inner);
-        return;
-    }
-
-    let (_first, last, min, max) = price_stats(&prices);
-    let row_count = inner.height.min(6) as usize;
-    let row_count = row_count.max(2);
-    let step = if row_count > 1 && max > min {
-        (max - min) / (row_count as f64 - 1.0)
-    } else {
-        0.0
-    };
-
-    let mut selected = 0usize;
-    if step > 0.0 {
-        let idx = ((max - last) / step).round() as i64;
-        selected = idx.clamp(0, row_count as i64 - 1) as usize;
-    }
-
-    let mut lines = Vec::with_capacity(row_count);
-    for i in 0..row_count {
-        let price = if step > 0.0 {
-            max - step * i as f64
-        } else {
-            last
-        };
-        let marker = if i == selected { "▶" } else { " " };
-        let line = Line::from(vec![
-            Span::styled(marker, Style::default().fg(theme.accent)),
-            Span::raw(" "),
-            Span::styled(fmt_price(price), Style::default().fg(theme.fg)),
-        ]);
-        lines.push(line);
-    }
-
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.bg)),
-        inner,
-    );
-}
-
-fn render_widget_mini_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Mini Tape", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 1 {
-        return;
-    }
-
-    let max = inner.height.min(6) as usize;
-    let mut lines = Vec::new();
-    let mut prev: Option<f64> = None;
-
-    for t in state.trades.iter().rev().take(max).rev() {
-        let arrow = match prev {
-            Some(p) if t.price > p => "↑",
-            Some(p) if t.price < p => "↓",
-            Some(_) => "→",
-            None => "•",
-        };
-        let color = if t.price >= prev.unwrap_or(t.price) {
-            theme.buy
-        } else {
-            theme.sell
-        };
-        let time = fmt_trade_time(&t.ts);
-
-        lines.push(Line::from(vec![
-            Span::styled(format!("{time:<8}"), Style::default().fg(theme.muted)),
-            Span::raw(" "),
-            Span::styled(arrow, Style::default().fg(color)),
-            Span::raw(" "),
-            Span::styled(fmt_price(t.price), Style::default().fg(theme.fg)),
-        ]));
-        prev = Some(t.price);
-    }
-
-    if lines.is_empty() {
-        let empty = Paragraph::new("No trades")
-            .style(theme.dim)
-            .alignment(Alignment::Center);
-        frame.render_widget(empty, inner);
-        return;
-    }
-
-    frame.render_widget(
-        Paragraph::new(lines).style(Style::default().bg(theme.bg)),
-        inner,
     );
 }
 
@@ -1326,239 +836,6 @@ fn render_widget_orderbook_depth(frame: &mut Frame, area: Rect, state: &AppState
     }
 }
 
-fn render_widget_imbalance(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Top Imbalance", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 2 {
-        return;
-    }
-
-    let bid = depth_sum(&state.bids, 5);
-    let ask = depth_sum(&state.asks, 5);
-    let total = bid + ask;
-    let ratio = if total > 0.0 { bid / total } else { 0.5 };
-    let label = format!("B {:.0}%  A {:.0}%", ratio * 100.0, (1.0 - ratio) * 100.0);
-
-    if inner.height == 1 {
-        let gauge = Gauge::default()
-            .ratio(ratio)
-            .label(label)
-            .gauge_style(Style::default().fg(theme.accent).bg(Color::Rgb(18, 24, 36)))
-            .style(Style::default().fg(theme.muted));
-        frame.render_widget(gauge, inner);
-        return;
-    }
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1)])
-        .split(inner);
-
-    let header = Line::from(vec![
-        Span::styled("Bid ", Style::default().fg(theme.muted)),
-        Span::styled(fmt_size(bid), Style::default().fg(theme.buy)),
-        Span::raw("  "),
-        Span::styled("Ask ", Style::default().fg(theme.muted)),
-        Span::styled(fmt_size(ask), Style::default().fg(theme.sell)),
-    ]);
-    frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(theme.bg)),
-        rows[0],
-    );
-
-    let gauge = Gauge::default()
-        .ratio(ratio)
-        .label(label)
-        .gauge_style(Style::default().fg(theme.accent).bg(Color::Rgb(18, 24, 36)))
-        .style(Style::default().fg(theme.muted));
-    frame.render_widget(gauge, rows[1]);
-}
-
-fn render_widget_orderbook_delta(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
-    let block = panel("Depth Delta", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    let current_bid = depth_sum(&state.bids, 5);
-    let current_ask = depth_sum(&state.asks, 5);
-    let delta_bid = state.last_depth_bid.map(|prev| current_bid - prev);
-    let delta_ask = state.last_depth_ask.map(|prev| current_ask - prev);
-
-    if inner.height < 1 {
-        return;
-    }
-
-    let has_prev = state.last_depth_bid.is_some() || state.last_depth_ask.is_some();
-    let delta_bid = delta_bid.unwrap_or(0.0);
-    let delta_ask = delta_ask.unwrap_or(0.0);
-    let abs_max = delta_bid.abs().max(delta_ask.abs()).max(1.0);
-
-    let bid_label = if has_prev {
-        fmt_num_signed(delta_bid)
-    } else {
-        "-".to_string()
-    };
-    let ask_label = if has_prev {
-        fmt_num_signed(delta_ask)
-    } else {
-        "-".to_string()
-    };
-
-    if inner.height == 1 {
-        let line = Line::from(vec![
-            Span::styled("ΔB ", Style::default().fg(theme.muted)),
-            Span::styled(bid_label, Style::default().fg(theme.buy)),
-            Span::raw("  "),
-            Span::styled("ΔA ", Style::default().fg(theme.muted)),
-            Span::styled(ask_label, Style::default().fg(theme.sell)),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(theme.bg)),
-            inner,
-        );
-        return;
-    }
-
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(1)])
-        .split(inner);
-
-    let bid_style = if delta_bid >= 0.0 {
-        Style::default().fg(theme.buy)
-    } else {
-        Style::default().fg(theme.sell)
-    };
-    let ask_style = if delta_ask >= 0.0 {
-        Style::default().fg(theme.buy)
-    } else {
-        Style::default().fg(theme.sell)
-    };
-
-    let gauge_bid = Gauge::default()
-        .ratio((delta_bid.abs() / abs_max).min(1.0))
-        .label(format!("ΔBid {bid_label}"))
-        .gauge_style(bid_style.bg(Color::Rgb(18, 24, 36)))
-        .style(Style::default().fg(theme.muted));
-    let gauge_ask = Gauge::default()
-        .ratio((delta_ask.abs() / abs_max).min(1.0))
-        .label(format!("ΔAsk {ask_label}"))
-        .gauge_style(ask_style.bg(Color::Rgb(18, 24, 36)))
-        .style(Style::default().fg(theme.muted));
-
-    frame.render_widget(gauge_bid, rows[0]);
-    frame.render_widget(gauge_ask, rows[1]);
-}
-
-fn render_widget_ticker(
-    frame: &mut Frame,
-    area: Rect,
-    state: &AppState,
-    ui: &UiState,
-    theme: &Theme,
-) {
-    let block = panel("Ticker Badge", theme);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.height < 1 {
-        return;
-    }
-
-    let selected = selected_market(state, ui);
-    let sym = selected
-        .map(|m| m.symbol.clone())
-        .unwrap_or_else(|| "-".to_string());
-    let last = selected
-        .map(|m| fmt_price(m.last))
-        .unwrap_or_else(|| "-".to_string());
-    let change = selected.map(|m| m.change_24h).unwrap_or(0.0);
-    let change_style = if change >= 0.0 { theme.buy } else { theme.sell };
-
-    let (best_bid, best_ask) = best_bid_ask(state);
-    let spread_bps = match (best_bid, best_ask) {
-        (Some(b), Some(a)) if a > 0.0 && b > 0.0 => {
-            let mid = (a + b) / 2.0;
-            if mid > 0.0 {
-                Some(((a - b) / mid) * 10_000.0)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-
-    if inner.height == 1 {
-        let line = Line::from(vec![
-            Span::styled(sym, Style::default().fg(theme.fg)),
-            Span::raw(" "),
-            Span::styled(last, Style::default().fg(theme.fg)),
-            Span::raw(" "),
-            Span::styled(format!("{:+.2}%", change), change_style),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line).style(Style::default().bg(theme.bg)),
-            inner,
-        );
-        return;
-    }
-
-    let rows = if inner.height >= 3 {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .split(inner)
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Length(1)])
-            .split(inner)
-    };
-
-    let header = Line::from(vec![
-        Span::styled(sym, Style::default().fg(theme.fg)),
-        Span::raw(" "),
-        Span::styled(last, Style::default().fg(theme.fg)),
-    ]);
-    frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(theme.bg)),
-        rows[0],
-    );
-
-    let max_change = 10.0;
-    let ratio = (change.abs() / max_change).min(1.0);
-    let gauge = Gauge::default()
-        .ratio(ratio)
-        .label(format!("{:+.2}%", change))
-        .gauge_style(Style::default().fg(change_style).bg(Color::Rgb(18, 24, 36)))
-        .style(Style::default().fg(theme.muted));
-
-    if rows.len() == 3 {
-        frame.render_widget(gauge, rows[1]);
-        let spr = Line::from(vec![
-            Span::styled("Spr ", Style::default().fg(theme.muted)),
-            Span::styled(
-                spread_bps
-                    .map(|v| format!("{:.1} bps", v))
-                    .unwrap_or_else(|| "-".to_string()),
-                Style::default().fg(theme.muted),
-            ),
-        ]);
-        frame.render_widget(
-            Paragraph::new(spr).style(Style::default().bg(theme.bg)),
-            rows[2],
-        );
-    } else {
-        frame.render_widget(gauge, rows[1]);
-    }
-}
-
 fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     if area.height < 8 {
         render_orderbook(frame, area, state, theme);
@@ -1574,6 +851,18 @@ fn render_center(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme)
     render_widget_orderbook_depth(frame, rows[1], state, theme);
 }
 
+fn centered_h(area: Rect, width: u16) -> Rect {
+    if width >= area.width {
+        return area;
+    }
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y,
+        width,
+        height: area.height,
+    }
+}
+
 fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     let block = panel("Order Book", theme);
     let inner = block.inner(area);
@@ -1583,28 +872,32 @@ fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &The
         return;
     }
 
-    // compute max size for depth bars
-    let max_bid = state.bids.iter().map(|l| l.size).fold(0.0, f64::max);
-    let max_ask = state.asks.iter().map(|l| l.size).fold(0.0, f64::max);
-    let max_size = max_bid.max(max_ask).max(1e-9);
-
     let header_area = Rect {
         x: inner.x,
         y: inner.y,
         width: inner.width,
         height: 1,
     };
+    let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let header_text_area = centered_h(header_area, text_width);
     let header = Line::from(vec![
-        Span::styled(format!("{:>16}", "SIZE"), Style::default().fg(theme.muted)),
+        Span::styled(
+            format!("{:^width$}", "SIZE", width = ORDERBOOK_SIZE_W),
+            Style::default().fg(theme.muted),
+        ),
         Span::raw(" "),
         Span::styled(
-            format!("{:>18}", "PRICE"),
+            format!("{:^width$}", "PRICE", width = ORDERBOOK_PRICE_W),
             Style::default().fg(theme.accent),
         ),
     ]);
     frame.render_widget(
-        Paragraph::new(header).style(Style::default().bg(Color::Rgb(18, 24, 36))),
+        Block::default().style(Style::default().bg(Color::Rgb(18, 24, 36))),
         header_area,
+    );
+    frame.render_widget(
+        Paragraph::new(header).style(Style::default().bg(Color::Rgb(18, 24, 36))),
+        header_text_area,
     );
 
     let remaining_height = inner.height.saturating_sub(1);
@@ -1621,22 +914,9 @@ fn render_orderbook(frame: &mut Frame, area: Rect, state: &AppState, theme: &The
         ])
         .split(inner);
 
-    let pulse_on = flash_on(
-        state.last_book_flash,
-        Duration::from_millis(900),
-        Duration::from_millis(220),
-    );
-    render_book_side(frame, rows[1], &state.asks, theme, max_size, true, pulse_on);
+    render_book_side(frame, rows[1], &state.asks, theme, true);
     render_spread_line(frame, rows[2], state, theme);
-    render_book_side(
-        frame,
-        rows[3],
-        &state.bids,
-        theme,
-        max_size,
-        false,
-        pulse_on,
-    );
+    render_book_side(frame, rows[3], &state.bids, theme, false);
 }
 
 fn render_book_side(
@@ -1644,12 +924,20 @@ fn render_book_side(
     area: Rect,
     levels: &[crate::models::BookLevel],
     theme: &Theme,
-    max_size: f64,
     is_ask: bool,
-    pulse_on: bool,
 ) {
     let mut lines = Vec::new();
     let h = area.height as usize;
+    let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let text_area = centered_h(area, text_width);
+
+    let (mut min_p, mut max_p) = (f64::MAX, f64::MIN);
+    for lvl in levels.iter().take(h) {
+        if lvl.price > 0.0 {
+            min_p = min_p.min(lvl.price);
+            max_p = max_p.max(lvl.price);
+        }
+    }
 
     for i in 0..h {
         let lvl = levels.get(i);
@@ -1661,32 +949,10 @@ fn render_book_side(
 
         let p = fmt_price(price);
         let s = fmt_size(size);
-
-        // depth bar (background block)
-        let ratio = (size / max_size).clamp(0.0, 1.0);
-        let bar_w = ((area.width as f64) * ratio).round() as u16;
-
-        let base_bar = if is_ask {
-            Color::Rgb(35, 18, 26) // subtle red tint
-        } else {
-            Color::Rgb(18, 30, 22) // subtle green tint
-        };
-
-        let side_color = if is_ask { theme.sell } else { theme.buy };
         let zebra = if i % 2 == 0 {
             Color::Rgb(14, 20, 32)
         } else {
             theme.bg
-        };
-        let row_bg = if pulse_on {
-            blend_color(zebra, side_color, 0.12)
-        } else {
-            zebra
-        };
-        let bar_color = if pulse_on {
-            blend_color(base_bar, side_color, 0.35)
-        } else {
-            base_bar
         };
 
         // Compose one line: [size][price] aligned; with a soft bar behind.
@@ -1695,46 +961,48 @@ fn render_book_side(
         let mut spans = Vec::new();
 
         spans.push(Span::styled(
-            format!("{:>16}", s),
+            format!("{:^width$}", s, width = ORDERBOOK_SIZE_W),
             Style::default().fg(theme.muted),
         ));
         spans.push(Span::raw(" "));
+
+        let t = if price > 0.0 && max_p > min_p && min_p.is_finite() && max_p.is_finite() {
+            ((price - min_p) / (max_p - min_p)) as f32
+        } else {
+            0.5
+        }
+        .clamp(0.0, 1.0);
+        let base = if is_ask { theme.sell } else { theme.buy };
+        let price_color = orderbook_price_gradient(theme, base, t);
         spans.push(Span::styled(
-            format!("{:>18}", p),
-            Style::default().fg(side_color).add_modifier(Modifier::BOLD),
+            format!("{:^width$}", p, width = ORDERBOOK_PRICE_W),
+            Style::default()
+                .fg(price_color)
+                .add_modifier(Modifier::BOLD),
         ));
 
-        // Render row background + bar
+        // Render row background
         let row_area = Rect {
             x: area.x,
             y: area.y + i as u16,
             width: area.width,
             height: 1,
         };
-        frame.render_widget(
-            Block::default().style(Style::default().bg(row_bg)),
-            row_area,
-        );
-
-        // Render bar
-        if bar_w > 0 {
-            let bar_area = Rect {
-                x: area.x,
-                y: area.y + i as u16,
-                width: bar_w.min(area.width),
-                height: 1,
-            };
-            frame.render_widget(
-                Block::default().style(Style::default().bg(bar_color)),
-                bar_area,
-            );
-        }
+        frame.render_widget(Block::default().style(Style::default().bg(zebra)), row_area);
 
         lines.push(Line::from(spans));
     }
 
     let para = Paragraph::new(lines).style(Style::default().bg(theme.bg));
-    frame.render_widget(para, area);
+    frame.render_widget(para, text_area);
+}
+
+fn orderbook_price_gradient(theme: &Theme, base: Color, t: f32) -> Color {
+    // Stick to the same buy/sell hues; vary only intensity via theme fg/bg.
+    // Higher price => lighter; lower price => darker.
+    let t = t.clamp(0.0, 1.0);
+    let c = blend_color(base, theme.bg, 0.70 * (1.0 - t));
+    blend_color(c, theme.fg, 0.10 * t)
 }
 
 fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
@@ -1751,24 +1019,32 @@ fn render_spread_line(frame: &mut Frame, area: Rect, state: &AppState, theme: &T
         0.0
     };
 
-    let text = Line::from(vec![
-        Span::styled("mid ", Style::default().fg(theme.muted)),
-        Span::styled(fmt_price(mid), Style::default().fg(theme.fg)),
-        Span::raw("   "),
-        Span::styled("spread ", Style::default().fg(theme.muted)),
-        Span::styled(fmt_price(spread), Style::default().fg(theme.accent)),
-        Span::raw(" "),
+    let text_width = (ORDERBOOK_SIZE_W + ORDERBOOK_GAP_W + ORDERBOOK_PRICE_W) as u16;
+    let text_area = centered_h(area, text_width);
+
+    frame.render_widget(
+        Block::default().style(Style::default().bg(Color::Rgb(18, 24, 36))),
+        area,
+    );
+
+    let left = format!("mid {}", fmt_price(mid));
+    let right = format!("spr {} {:>4.1}", fmt_price(spread), spread_bps);
+
+    let line = Line::from(vec![
         Span::styled(
-            format!("({:.1} bps)", spread_bps),
+            format!("{:^width$}", left, width = ORDERBOOK_SIZE_W),
             Style::default().fg(theme.muted),
         ),
+        Span::raw(" "),
+        Span::styled(
+            format!("{:^width$}", right, width = ORDERBOOK_PRICE_W),
+            Style::default().fg(theme.accent),
+        ),
     ]);
-
-    let widget = Paragraph::new(text)
-        .alignment(Alignment::Center)
-        .style(Style::default().bg(Color::Rgb(18, 24, 36)).fg(theme.fg));
-
-    frame.render_widget(widget, area);
+    frame.render_widget(
+        Paragraph::new(line).style(Style::default().bg(Color::Rgb(18, 24, 36)).fg(theme.fg)),
+        text_area,
+    );
 }
 
 fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
@@ -1853,7 +1129,7 @@ fn render_tape(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     frame.render_widget(para, list_area);
 }
 
-fn render_footer(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme, view: ViewMode) {
+fn render_footer(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme) {
     let key_primary = Style::default()
         .fg(theme.bg)
         .bg(theme.accent)
@@ -1863,11 +1139,6 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
         .bg(theme.accent2)
         .add_modifier(Modifier::BOLD);
 
-    let toggle_label = match view {
-        ViewMode::Main => "widgets",
-        ViewMode::Widgets => "main",
-    };
-
     let left = Line::from(vec![
         Span::styled(" q ", key_primary),
         Span::styled("quit  ", theme.footer),
@@ -1875,8 +1146,6 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
         Span::styled("move  ", theme.footer),
         Span::styled(" r ", key_primary),
         Span::styled("refresh  ", theme.footer),
-        Span::styled(" t ", key_alt),
-        Span::styled(toggle_label, theme.footer),
     ]);
 
     let is_live = state.status.eq_ignore_ascii_case("live");
@@ -1914,17 +1183,6 @@ fn render_footer(frame: &mut Frame, area: Rect, state: &AppState, theme: &Theme,
             .style(Style::default().bg(theme.bg)),
         cols[1],
     );
-}
-
-fn flash_on(when: Option<Instant>, window: Duration, period: Duration) -> bool {
-    let Some(t) = when else {
-        return false;
-    };
-    if t.elapsed() > window {
-        return false;
-    }
-    let period_ms = period.as_millis().max(1);
-    (t.elapsed().as_millis() / period_ms) % 2 == 0
 }
 
 fn flash_once(when: Option<Instant>, window: Duration) -> bool {
@@ -1983,12 +1241,6 @@ fn trade_stats(state: &AppState, max: usize) -> (usize, usize, f64, f64) {
     (buy_count, sell_count, buy_vol, sell_vol)
 }
 
-fn best_bid_ask(state: &AppState) -> (Option<f64>, Option<f64>) {
-    let bid = state.bids.first().map(|l| l.price);
-    let ask = state.asks.first().map(|l| l.price);
-    (bid, ask)
-}
-
 fn price_stats(prices: &[f64]) -> (f64, f64, f64, f64) {
     if prices.is_empty() {
         return (0.0, 0.0, 0.0, 0.0);
@@ -2003,19 +1255,6 @@ fn price_stats(prices: &[f64]) -> (f64, f64, f64, f64) {
         max = max.max(*p);
     }
     (first, last, min, max)
-}
-
-fn trade_prices(state: &AppState, max: usize) -> Vec<f64> {
-    let mut prices: Vec<f64> = state
-        .trades
-        .iter()
-        .rev()
-        .take(max.max(1))
-        .map(|t| t.price)
-        .filter(|p| *p > 0.0)
-        .collect();
-    prices.reverse();
-    prices
 }
 
 fn bucketed_trade_prices(state: &AppState, bucket_secs: i64, max_points: usize) -> Vec<f64> {
@@ -2074,50 +1313,6 @@ fn bucketed_trade_prices(state: &AppState, bucket_secs: i64, max_points: usize) 
     out
 }
 
-fn ema_series(prices: &[f64], period: usize) -> Vec<f64> {
-    if prices.is_empty() {
-        return Vec::new();
-    }
-
-    let period = period.max(1);
-    let alpha = 2.0 / (period as f64 + 1.0);
-    let mut out = Vec::with_capacity(prices.len());
-    let mut ema = prices[0];
-    out.push(ema);
-    for &p in prices.iter().skip(1) {
-        ema = alpha * p + (1.0 - alpha) * ema;
-        out.push(ema);
-    }
-    out
-}
-
-fn trade_volatility_bps(prices: &[f64]) -> Option<f64> {
-    if prices.len() < 2 {
-        return None;
-    }
-    let mut returns = Vec::with_capacity(prices.len().saturating_sub(1));
-    for i in 1..prices.len() {
-        let prev = prices[i - 1];
-        let curr = prices[i];
-        if prev > 0.0 {
-            returns.push((curr - prev) / prev);
-        }
-    }
-    if returns.is_empty() {
-        return None;
-    }
-    let mean = returns.iter().sum::<f64>() / returns.len() as f64;
-    let var = returns
-        .iter()
-        .map(|r| {
-            let d = r - mean;
-            d * d
-        })
-        .sum::<f64>()
-        / returns.len() as f64;
-    Some(var.sqrt() * 10_000.0)
-}
-
 fn trade_side_stats_in_last_secs(state: &AppState, secs: i64) -> Option<(f64, f64, usize)> {
     let now = Local::now();
     let mut buy = 0.0;
@@ -2148,98 +1343,6 @@ fn trade_side_stats_in_last_secs(state: &AppState, secs: i64) -> Option<(f64, f6
     } else {
         Some((buy, sell, count))
     }
-}
-
-fn trades_in_last_secs(state: &AppState, secs: i64) -> Option<usize> {
-    let now = Local::now();
-    let mut count = 0;
-    let mut parsed = 0;
-    for t in state.trades.iter().rev() {
-        let Some(dt) = parse_trade_time(&t.ts) else {
-            continue;
-        };
-        parsed += 1;
-        let age = now.signed_duration_since(dt).num_seconds();
-        if age < 0 {
-            continue;
-        }
-        if age <= secs {
-            count += 1;
-        } else {
-            break;
-        }
-    }
-    if parsed == 0 { None } else { Some(count) }
-}
-
-fn sparkline_from_values(values: &[f64]) -> Vec<u64> {
-    if values.is_empty() {
-        return Vec::new();
-    }
-    let mut max_v: f64 = 0.0;
-    for v in values {
-        max_v = max_v.max(*v);
-    }
-    if max_v <= 0.0 {
-        return vec![0; values.len()];
-    }
-    values
-        .iter()
-        .map(|v| ((v / max_v) * 100.0).round().clamp(0.0, 100.0) as u64)
-        .collect()
-}
-
-fn sparkline_from_series(values: &[f64], floor: u64) -> Vec<u64> {
-    if values.is_empty() {
-        return Vec::new();
-    }
-
-    let mut min_v = f64::MAX;
-    let mut max_v = f64::MIN;
-    for v in values {
-        min_v = min_v.min(*v);
-        max_v = max_v.max(*v);
-    }
-
-    let range = (max_v - min_v).abs();
-    let floor = floor.min(100);
-    if range < f64::EPSILON {
-        return vec![50; values.len()];
-    }
-
-    values
-        .iter()
-        .map(|v| {
-            let scaled = (((v - min_v) / range) * 100.0).round().clamp(0.0, 100.0) as u64;
-            scaled.max(floor)
-        })
-        .collect()
-}
-
-fn size_buckets(trades: &[Trade]) -> Option<[usize; 4]> {
-    let mut sizes: Vec<f64> = trades.iter().map(|t| t.size).filter(|s| *s > 0.0).collect();
-    if sizes.is_empty() {
-        return None;
-    }
-    let mut sorted = sizes.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-    let len = sorted.len();
-    let q1 = sorted[(len * 25) / 100];
-    let q2 = sorted[(len * 50) / 100];
-    let q3 = sorted[(len * 75) / 100];
-    let mut buckets = [0usize; 4];
-    for s in sizes.drain(..) {
-        if s <= q1 {
-            buckets[0] += 1;
-        } else if s <= q2 {
-            buckets[1] += 1;
-        } else if s <= q3 {
-            buckets[2] += 1;
-        } else {
-            buckets[3] += 1;
-        }
-    }
-    Some(buckets)
 }
 
 fn fmt_trade_time(ts: &str) -> String {
@@ -2321,8 +1424,4 @@ fn fmt_size(x: f64) -> String {
 
 fn fmt_num(x: f64) -> String {
     format!("{:.*}", NUM_DECIMALS, x / DISPLAY_SCALE)
-}
-
-fn fmt_num_signed(x: f64) -> String {
-    format!("{:+.*}", NUM_DECIMALS, x / DISPLAY_SCALE)
 }
