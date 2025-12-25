@@ -69,10 +69,10 @@ fn draw_main(frame: &mut Frame, state: &mut AppState, ui: &mut UiState, theme: &
     let left_rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(10),
-            Constraint::Length(6),
-            Constraint::Length(4),
             Constraint::Min(8),
+            Constraint::Length(8),
+            Constraint::Length(5),
+            Constraint::Max(15),
         ])
         .split(columns[0]);
     let right_rows = Layout::default()
