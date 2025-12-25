@@ -7,6 +7,7 @@ license = "MIT"
 readme = "README.md"
 keywords = ["tui", "terminal", "trading", "crypto", "orderbook"]
 categories = ["command-line-utilities", "visualization"]
+repository = "https://github.com/PraneshASP/o2term"
 rust-version = "1.85"
 edition = "2024"
 include = ["src/**", "Cargo.toml", "README.md", "LICENSE", "assets/**"]
