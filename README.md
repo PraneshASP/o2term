@@ -1,6 +1,6 @@
 # o2term
 
-Terminal app for monitoring markets on [O2 Exchange](`https://o2.app`).
+Terminal app for monitoring markets on [O2 Exchange](https://o2.app).
 
 ![o2term demo](assets/demo.png)
 
