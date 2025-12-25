@@ -324,7 +324,6 @@ async fn fetch_depth(
         .await
         .map_err(|e| e.to_string())?;
 
-    // try common keys + o2.app shape: { orders: { buys: [], sells: [] } }
     let bids_v = v
         .get("bids")
         .or_else(|| v.get("data").and_then(|d| d.get("bids")))
@@ -445,7 +444,6 @@ fn get_bool(v: &serde_json::Value, keys: &[&str]) -> Option<bool> {
     None
 }
 
-// tiny dependency for URL encoding; keep it inline for simplicity
 mod urlencoding {
     pub fn encode(s: &str) -> String {
         s.bytes()
