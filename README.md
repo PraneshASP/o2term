@@ -1,6 +1,6 @@
 # o2term
 
-Terminal TUI for monitoring markets on `o2.app`.
+Terminal app for monitoring markets on [O2 Exchange](`https://o2.app`).
 
 ![o2term demo](assets/demo.png)
 
@@ -22,11 +22,6 @@ o2term
 - `j` / `k` (or arrows): select market
 - `r`: refresh
 - `q`: quit
-
-## Notes
-
-- Refresh cadence is controlled by `REFRESH_EVERY` in `src/config.rs` (default `900ms`).
-- Order book/trades show per-row USD notional when there’s enough width.
 
 ## License
 
